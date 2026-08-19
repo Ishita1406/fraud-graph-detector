@@ -1,0 +1,42 @@
+# Virtual environment
+.venv/
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Datasets & caches (never commit data)
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/kagglehub_cache/
+
+# Model artifacts
+models/
+*.pkl
+*.joblib
+*.xgb
+
+# Logs
+*.log
+logs/
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# Neo4j / Docker volumes (Phase 3+, 11+)
+docker/volumes/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
