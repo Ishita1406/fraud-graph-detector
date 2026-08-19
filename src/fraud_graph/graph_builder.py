@@ -66,6 +66,7 @@ def build_transaction_graph(transactions: pd.DataFrame) -> nx.MultiDiGraph:
         )
 
     logger.info(
+        "Built graph: %d nodes, %d edges from %d transactions",
         graph.number_of_nodes(),
         graph.number_of_edges(),
         len(transactions),
@@ -79,7 +80,7 @@ def build_fraud_ego_graph(chunksize: int = 500_000) -> nx.MultiDiGraph:
     return build_transaction_graph(transactions)
 
 
-class _UnionFind:
+class UnionFind:
 
     def __init__(self) -> None:
         self._parent: dict[str, str] = {}
@@ -113,6 +114,9 @@ class _UnionFind:
             sizes[root] = sizes.get(root, 0) + 1
         return sorted(sizes.values(), reverse=True)
 
+    def component_size_map(self) -> dict[str, int]:
+        return {node: self._size[self._find(node)] for node in self._parent}
+
 
 @dataclass
 class FullDatasetGraphStats:
@@ -130,7 +134,7 @@ def compute_full_dataset_stats(chunksize: int = 500_000, top_n: int = 10) -> Ful
 
     out_degree: dict[str, int] = {}
     in_degree: dict[str, int] = {}
-    uf = _UnionFind()
+    uf = UnionFind()
 
     for chunk in iter_chunks(chunksize=chunksize):
         for account, count in chunk["name_orig"].value_counts().items():

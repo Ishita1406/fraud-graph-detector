@@ -46,7 +46,7 @@ def test_build_transaction_graph_from_small_dataframe() -> None:
 
 
 def test_union_find_groups_connected_accounts() -> None:
-    uf = graph_builder._UnionFind()
+    uf = graph_builder.UnionFind()
     uf.union("A", "B")
     uf.union("B", "C")
     uf.union("X", "Y")
