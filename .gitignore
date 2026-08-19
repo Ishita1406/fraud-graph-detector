@@ -33,10 +33,13 @@ logs/
 # Notebooks checkpoints
 .ipynb_checkpoints/
 
-# Neo4j / Docker volumes (Phase 3+, 11+)
+# Docker volumes
 docker/volumes/
 
 # OS / editor
 .DS_Store
 .vscode/
 .idea/
+
+# Claude Code local state
+.claude/
