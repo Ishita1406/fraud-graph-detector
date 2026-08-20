@@ -22,4 +22,7 @@ NEO4J_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.environ.get("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "")
 KAFKA_BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+KAFKA_TOPIC_TRANSACTIONS = "transactions"
+KAFKA_TOPIC_FRAUD_PREDICTIONS = "fraud_predictions"
+KAFKA_TOPIC_ALERTS = "alerts"
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
