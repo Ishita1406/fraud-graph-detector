@@ -41,5 +41,4 @@ docker/volumes/
 .vscode/
 .idea/
 
-# Claude Code local state
 .claude/

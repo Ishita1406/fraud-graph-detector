@@ -1,0 +1,90 @@
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from fraud_graph import config
+from fraud_graph.kafka_consumer import TransactionConsumer
+from fraud_graph.kafka_producer import TransactionProducer
+from fraud_graph.model import load_model
+from fraud_graph.neo4j_loader import get_driver
+from fraud_graph.realtime_pipeline import score_transaction
+from fraud_graph.schema import TransactionSchemaError, validate_transaction
+
+logger = logging.getLogger("run_realtime_pipeline")
+
+MODEL_PATH = config.PROJECT_ROOT / "models" / "xgb_fraud_model.json"
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--max-messages", type=int, default=None, help="stop after N predictions (default: run until idle-timeout or Ctrl+C)")
+    parser.add_argument("--idle-timeout", type=float, default=None, help="stop after this many seconds with no new message")
+    parser.add_argument("--group-id", type=str, default="realtime-fraud-pipeline")
+    return parser.parse_args()
+
+
+def main() -> None:
+    logging.basicConfig(level=config.LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = parse_args()
+
+    logger.info("loading model from %s", MODEL_PATH)
+    model = load_model(MODEL_PATH)
+    driver = get_driver()
+    producer = TransactionProducer(topic=config.KAFKA_TOPIC_FRAUD_PREDICTIONS)
+    consumer = TransactionConsumer(topics=[config.KAFKA_TOPIC_TRANSACTIONS], group_id=args.group_id)
+
+    stats = {"processed": 0, "rejected": 0, "errors": 0}
+
+    def handle(payload: dict) -> None:
+        try:
+            transaction = validate_transaction(payload)
+        except TransactionSchemaError as exc:
+            stats["rejected"] += 1
+            logger.warning("rejected transaction (schema): %s | payload=%s", exc, payload)
+            return
+
+        try:
+            prediction = score_transaction(transaction, model, driver)
+        except Exception:
+            stats["errors"] += 1
+            logger.exception("failed to score transaction_id=%s", transaction.get("transaction_id"))
+            return
+
+        try:
+            producer.send(prediction.to_dict(), key=prediction.transaction_id)
+        except Exception:
+            stats["errors"] += 1
+            logger.exception("failed to publish prediction for transaction_id=%s", prediction.transaction_id)
+            return
+
+        stats["processed"] += 1
+        logger.info(
+            "scored transaction_id=%s probability=%.4f risk=%s",
+            prediction.transaction_id,
+            prediction.fraud_probability,
+            prediction.risk_category,
+        )
+
+    logger.info(
+        "starting real-time pipeline: %s -> Neo4j -> XGBoost -> %s",
+        config.KAFKA_TOPIC_TRANSACTIONS,
+        config.KAFKA_TOPIC_FRAUD_PREDICTIONS,
+    )
+    try:
+        consumer.poll_messages(handle, max_messages=args.max_messages, idle_timeout=args.idle_timeout)
+    except KeyboardInterrupt:
+        logger.info("interrupted")
+    finally:
+        producer.flush()
+        consumer.close()
+        driver.close()
+
+    logger.info("done: %s", stats)
+
+
+if __name__ == "__main__":
+    main()

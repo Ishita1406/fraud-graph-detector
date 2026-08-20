@@ -45,9 +45,9 @@ class TransactionProducer:
         else:
             self.sent += 1
 
-    def send(self, transaction: dict, max_retries: int = 3) -> None:
-        payload = json.dumps(transaction).encode("utf-8")
-        key = str(transaction.get("name_orig", "")).encode("utf-8")
+    def send(self, message: dict, key: str | None = None, max_retries: int = 3) -> None:
+        payload = json.dumps(message).encode("utf-8")
+        key = str(key if key is not None else message.get("name_orig", "")).encode("utf-8")
         attempt = 0
         while True:
             try:

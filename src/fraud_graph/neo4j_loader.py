@@ -13,9 +13,14 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 5000
 
 
-def get_driver() -> Driver:
+DEFAULT_MAX_TRANSACTION_RETRY_TIME = 10.0  # seconds; bounds session.execute_write/execute_read's own internal retry
+
+
+def get_driver(max_transaction_retry_time: float = DEFAULT_MAX_TRANSACTION_RETRY_TIME) -> Driver:
     return GraphDatabase.driver(
-        config.NEO4J_URI, auth=(config.NEO4J_USER, config.NEO4J_PASSWORD)
+        config.NEO4J_URI,
+        auth=(config.NEO4J_USER, config.NEO4J_PASSWORD),
+        max_transaction_retry_time=max_transaction_retry_time,
     )
 
 
