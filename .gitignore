@@ -20,6 +20,9 @@ data/processed/*
 !data/processed/.gitkeep
 data/kagglehub_cache/
 
+# Human-review store (local audit DB, not sample/reference data)
+data/review_store.sqlite3
+
 # Model artifacts
 models/
 *.pkl

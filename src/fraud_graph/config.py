@@ -27,3 +27,11 @@ KAFKA_TOPIC_TRANSACTIONS = "transactions"
 KAFKA_TOPIC_FRAUD_PREDICTIONS = "fraud_predictions"
 KAFKA_TOPIC_ALERTS = "alerts"
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
+
+# Human-review routing thresholds on fraud_probability. Below LOW_RISK_THRESHOLD
+# -> LOW_RISK; at/above HIGH_RISK_THRESHOLD -> HIGH_RISK (auto-enters HUMAN_REVIEW);
+# in between -> MEDIUM_RISK. Distinct from the ML risk_category bands (LOW/MEDIUM/
+# HIGH/CRITICAL) used since the real-time scoring phase -- this is the review
+# workflow's own routing axis, kept separately configurable on purpose.
+LOW_RISK_THRESHOLD = float(os.environ.get("LOW_RISK_THRESHOLD", "0.1"))
+HIGH_RISK_THRESHOLD = float(os.environ.get("HIGH_RISK_THRESHOLD", "0.5"))
