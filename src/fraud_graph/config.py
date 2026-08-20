@@ -18,6 +18,7 @@ _kagglehub_cache_raw = os.environ.get("KAGGLEHUB_CACHE", "data/kagglehub_cache")
 KAGGLEHUB_CACHE = str((PROJECT_ROOT / _kagglehub_cache_raw).resolve())
 os.environ["KAGGLEHUB_CACHE"] = KAGGLEHUB_CACHE
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
 NEO4J_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.environ.get("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "")

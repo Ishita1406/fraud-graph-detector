@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from fraud_graph import config
+from fraud_graph.investigation_agent import investigate
 from fraud_graph.kafka_consumer import TransactionConsumer
 from fraud_graph.kafka_producer import TransactionProducer
 from fraud_graph.model import load_model
@@ -18,12 +19,20 @@ logger = logging.getLogger("run_realtime_pipeline")
 
 MODEL_PATH = config.PROJECT_ROOT / "models" / "xgb_fraud_model.json"
 
+RISK_ORDER = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-messages", type=int, default=None, help="stop after N predictions (default: run until idle-timeout or Ctrl+C)")
     parser.add_argument("--idle-timeout", type=float, default=None, help="stop after this many seconds with no new message")
     parser.add_argument("--group-id", type=str, default="realtime-fraud-pipeline")
+    parser.add_argument(
+        "--investigate-threshold",
+        choices=["NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        default="NONE",
+        help="run the Groq investigation agent for predictions at or above this risk category (default: NONE, i.e. never)",
+    )
     return parser.parse_args()
 
 
@@ -54,8 +63,15 @@ def main() -> None:
             logger.exception("failed to score transaction_id=%s", transaction.get("transaction_id"))
             return
 
+        payload = prediction.to_dict()
+
+        if args.investigate_threshold != "NONE" and RISK_ORDER.get(prediction.risk_category, 0) >= RISK_ORDER[args.investigate_threshold]:
+            result = investigate(transaction, prediction, driver)
+            payload["investigation"] = result.investigation.model_dump() if result.investigation else None
+            payload["investigation_error"] = result.investigation_error
+
         try:
-            producer.send(prediction.to_dict(), key=prediction.transaction_id)
+            producer.send(payload, key=prediction.transaction_id)
         except Exception:
             stats["errors"] += 1
             logger.exception("failed to publish prediction for transaction_id=%s", prediction.transaction_id)
@@ -63,10 +79,11 @@ def main() -> None:
 
         stats["processed"] += 1
         logger.info(
-            "scored transaction_id=%s probability=%.4f risk=%s",
+            "scored transaction_id=%s probability=%.4f risk=%s%s",
             prediction.transaction_id,
             prediction.fraud_probability,
             prediction.risk_category,
+            " investigated" if "investigation" in payload else "",
         )
 
     logger.info(

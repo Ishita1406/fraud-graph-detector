@@ -51,6 +51,66 @@ RETURN node_ids AS node_ids,
        collect({from: x.id, to: y.id, is_fraud: coalesce(t.is_fraud, false)}) AS edges
 """
 
+_CONNECTED_ACCOUNTS_QUERY = """
+MATCH (a:Account {id: $account_id})-[:TRANSACTION]-(b:Account)
+RETURN DISTINCT b.id AS account_id
+LIMIT $limit
+"""
+
+_VELOCITY_QUERY = """
+MATCH (a:Account {id: $account_id})-[t:TRANSACTION]->()
+WHERE t.step >= $min_step AND t.step <= $current_step
+RETURN count(t) AS transaction_count
+"""
+
+
+def fetch_connected_accounts(driver: Driver, account_id: str, limit: int = 10) -> list[str]:
+    """Direct (1-hop) neighbors of `account_id` in the live graph -- real evidence for the
+    investigation agent's "connected accounts" field, never fabricated."""
+    query = _CONNECTED_ACCOUNTS_QUERY
+
+    def _read() -> list[str]:
+        with driver.session() as session:
+            records = session.execute_read(lambda tx: list(tx.run(query, account_id=account_id, limit=limit)))
+            return [r["account_id"] for r in records]
+
+    try:
+        return _read()
+    except (Neo4jError, OSError) as exc:
+        logger.error("fetch_connected_accounts(%s) failed: %s", account_id, exc)
+        raise
+
+
+def fetch_transaction_velocity(
+    driver: Driver, account_id: str, current_step: int, window_steps: int = 24
+) -> dict:
+    """Count of transactions `account_id` originated within the last `window_steps`
+    simulated hours, ending at `current_step` -- a real, computed velocity signal
+    (not an estimate) for the investigation agent."""
+    query = _VELOCITY_QUERY
+    min_step = max(current_step - window_steps, 0)
+
+    def _read() -> int:
+        with driver.session() as session:
+            record = session.execute_read(
+                lambda tx: tx.run(
+                    query, account_id=account_id, min_step=min_step, current_step=current_step
+                ).single()
+            )
+            return record["transaction_count"] if record else 0
+
+    try:
+        count = _read()
+    except (Neo4jError, OSError) as exc:
+        logger.error("fetch_transaction_velocity(%s) failed: %s", account_id, exc)
+        raise
+
+    return {
+        "transactions_originated": count,
+        "window_steps": window_steps,
+        "as_of_step": current_step,
+    }
+
 
 def ingest_transaction(driver: Driver, transaction: dict) -> None:
     """Write one live transaction into the Neo4j graph (the "update graph" pipeline step).
