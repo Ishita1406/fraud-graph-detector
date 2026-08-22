@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import networkx as nx
 from neo4j import Driver
-from neo4j.exceptions import Neo4jError
+from neo4j.exceptions import GqlError
 
 from fraud_graph.graph_builder import node_type_for_account
 from fraud_graph.graph_features import detect_cycles
@@ -76,7 +76,7 @@ def fetch_connected_accounts(driver: Driver, account_id: str, limit: int = 10) -
 
     try:
         return _read()
-    except (Neo4jError, OSError) as exc:
+    except (GqlError, OSError) as exc:
         logger.error("fetch_connected_accounts(%s) failed: %s", account_id, exc)
         raise
 
@@ -101,7 +101,7 @@ def fetch_transaction_velocity(
 
     try:
         count = _read()
-    except (Neo4jError, OSError) as exc:
+    except (GqlError, OSError) as exc:
         logger.error("fetch_transaction_velocity(%s) failed: %s", account_id, exc)
         raise
 
@@ -110,6 +110,34 @@ def fetch_transaction_velocity(
         "window_steps": window_steps,
         "as_of_step": current_step,
     }
+
+
+def fetch_neighborhood(
+    driver: Driver,
+    account_id: str,
+    max_hops: int = DEFAULT_MAX_HOPS,
+    limit: int = DEFAULT_NEIGHBORHOOD_LIMIT,
+) -> dict:
+    """Raw bounded neighborhood (node ids + edges) around an account -- the same
+    query compute_account_graph_signals derives its features from, exposed
+    directly for callers (e.g. the API's graph endpoint) that want the graph
+    structure itself rather than the computed signals."""
+    query = _NEIGHBORHOOD_QUERY % max_hops
+
+    def _read() -> dict:
+        with driver.session() as session:
+            record = session.execute_read(
+                lambda tx: tx.run(query, account_id=account_id, limit=limit).single()
+            )
+            return record.data() if record else {"node_ids": [], "edges": []}
+
+    try:
+        result = _read()
+    except (GqlError, OSError) as exc:
+        logger.error("fetch_neighborhood(%s) failed: %s", account_id, exc)
+        raise
+
+    return {"nodes": result.get("node_ids") or [], "edges": result.get("edges") or []}
 
 
 def ingest_transaction(driver: Driver, transaction: dict) -> None:
@@ -139,7 +167,7 @@ def ingest_transaction(driver: Driver, transaction: dict) -> None:
     try:
         with driver.session() as session:
             session.execute_write(lambda tx: tx.run(_INGEST_QUERY, **params).consume())
-    except (Neo4jError, OSError) as exc:
+    except (GqlError, OSError) as exc:
         logger.error("ingest_transaction(%s) failed: %s", transaction["transaction_id"], exc)
         raise
 
@@ -167,7 +195,7 @@ def compute_account_graph_signals(
 
     try:
         result = _read()
-    except (Neo4jError, OSError) as exc:
+    except (GqlError, OSError) as exc:
         logger.error("compute_account_graph_signals(%s) failed: %s", account_id, exc)
         raise
 

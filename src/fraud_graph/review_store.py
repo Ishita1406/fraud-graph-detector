@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,8 +55,18 @@ class ReviewStore:
     def __init__(self, db_path: Path | str = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        # check_same_thread=False + a lock around every access: this store is shared
+        # across requests in the FastAPI app, whose sync route handlers each run in
+        # a threadpool worker thread -- sqlite3's default same-thread restriction
+        # would otherwise reject the connection the moment two requests land on
+        # different threads. The lock (not just the flag) is what actually makes
+        # concurrent use safe, since a single sqlite3 connection isn't itself
+        # thread-safe for concurrent statements.
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        # RLock, not Lock: submit_decision calls get_case internally while already
+        # holding the lock, and a plain Lock would deadlock on that re-entry.
+        self._lock = threading.RLock()
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
@@ -81,49 +92,52 @@ class ReviewStore:
         into HUMAN_REVIEW and log both transitions -- how the system routed it,
         and that routing is what queued it for a human.
         """
-        routed_state = case.state
-        final_state = ReviewState.HUMAN_REVIEW if routed_state == ReviewState.HIGH_RISK else routed_state
+        with self._lock:
+            routed_state = case.state
+            final_state = ReviewState.HUMAN_REVIEW if routed_state == ReviewState.HIGH_RISK else routed_state
 
-        self._conn.execute(
-            """INSERT INTO cases (case_id, transaction_json, fraud_probability, risk_category,
-                graph_signals_json, model_signals_json, evidence_json, investigation_json,
-                investigation_error, state, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                case.case_id,
-                json.dumps(case.transaction),
-                case.fraud_probability,
-                case.risk_category,
-                json.dumps(case.graph_signals),
-                json.dumps(case.model_signals),
-                json.dumps(case.evidence) if case.evidence is not None else None,
-                json.dumps(case.investigation) if case.investigation is not None else None,
-                case.investigation_error,
-                final_state.value,
-                case.created_at,
-                case.created_at,
-            ),
-        )
-        self._log_transition(case.case_id, None, routed_state.value, actor="system")
-        if final_state != routed_state:
-            self._log_transition(case.case_id, routed_state.value, final_state.value, actor="system")
-        self._conn.commit()
+            self._conn.execute(
+                """INSERT INTO cases (case_id, transaction_json, fraud_probability, risk_category,
+                    graph_signals_json, model_signals_json, evidence_json, investigation_json,
+                    investigation_error, state, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    case.case_id,
+                    json.dumps(case.transaction),
+                    case.fraud_probability,
+                    case.risk_category,
+                    json.dumps(case.graph_signals),
+                    json.dumps(case.model_signals),
+                    json.dumps(case.evidence) if case.evidence is not None else None,
+                    json.dumps(case.investigation) if case.investigation is not None else None,
+                    case.investigation_error,
+                    final_state.value,
+                    case.created_at,
+                    case.created_at,
+                ),
+            )
+            self._log_transition(case.case_id, None, routed_state.value, actor="system")
+            if final_state != routed_state:
+                self._log_transition(case.case_id, routed_state.value, final_state.value, actor="system")
+            self._conn.commit()
 
-        case.state = final_state
-        return case
+            case.state = final_state
+            return case
 
     def get_case(self, case_id: str) -> Case | None:
-        row = self._conn.execute("SELECT * FROM cases WHERE case_id = ?", (case_id,)).fetchone()
-        return _row_to_case(row) if row is not None else None
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM cases WHERE case_id = ?", (case_id,)).fetchone()
+            return _row_to_case(row) if row is not None else None
 
     def list_cases(self, state: ReviewState | None = None) -> list[Case]:
-        if state is None:
-            rows = self._conn.execute("SELECT * FROM cases ORDER BY created_at").fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM cases WHERE state = ? ORDER BY created_at", (state.value,)
-            ).fetchall()
-        return [_row_to_case(r) for r in rows]
+        with self._lock:
+            if state is None:
+                rows = self._conn.execute("SELECT * FROM cases ORDER BY created_at").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM cases WHERE state = ? ORDER BY created_at", (state.value,)
+                ).fetchall()
+            return [_row_to_case(r) for r in rows]
 
     def submit_decision(
         self, case_id: str, decision: ReviewState, reviewer_id: str, notes: str | None = None
@@ -139,35 +153,37 @@ class ReviewStore:
         if not reviewer_id or not reviewer_id.strip():
             raise ValueError("reviewer_id is required to record a review decision")
 
-        case = self.get_case(case_id)
-        if case is None:
-            raise KeyError(f"no case with id {case_id!r}")
-        if case.state != ReviewState.HUMAN_REVIEW:
-            raise ValueError(
-                f"case {case_id} is in state {case.state.value}, not HUMAN_REVIEW -- cannot record a decision"
+        with self._lock:
+            case = self.get_case(case_id)
+            if case is None:
+                raise KeyError(f"no case with id {case_id!r}")
+            if case.state != ReviewState.HUMAN_REVIEW:
+                raise ValueError(
+                    f"case {case_id} is in state {case.state.value}, not HUMAN_REVIEW -- cannot record a decision"
+                )
+
+            now = datetime.now(timezone.utc).isoformat()
+            self._conn.execute(
+                """UPDATE cases SET state = ?, reviewer_id = ?, decision_notes = ?, decided_at = ?, updated_at = ?
+                   WHERE case_id = ?""",
+                (decision.value, reviewer_id, notes, now, now, case_id),
             )
+            self._log_transition(case_id, case.state.value, decision.value, actor=reviewer_id, notes=notes)
+            self._conn.commit()
 
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """UPDATE cases SET state = ?, reviewer_id = ?, decision_notes = ?, decided_at = ?, updated_at = ?
-               WHERE case_id = ?""",
-            (decision.value, reviewer_id, notes, now, now, case_id),
-        )
-        self._log_transition(case_id, case.state.value, decision.value, actor=reviewer_id, notes=notes)
-        self._conn.commit()
-
-        case.state = decision
-        case.reviewer_id = reviewer_id
-        case.decision_notes = notes
-        case.decided_at = now
-        case.updated_at = now
-        return case
+            case.state = decision
+            case.reviewer_id = reviewer_id
+            case.decision_notes = notes
+            case.decided_at = now
+            case.updated_at = now
+            return case
 
     def get_audit_log(self, case_id: str) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT * FROM audit_log WHERE case_id = ? ORDER BY id", (case_id,)
-        ).fetchall()
-        return [dict(r) for r in rows]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM audit_log WHERE case_id = ? ORDER BY id", (case_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
 
 
 def _row_to_case(row: sqlite3.Row) -> Case:

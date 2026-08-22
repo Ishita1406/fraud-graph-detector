@@ -9,3 +9,5 @@ scikit-learn==1.6.1
 confluent-kafka==2.15.0
 groq==1.6.0
 pydantic==2.13.4
+fastapi==0.141.1
+uvicorn==0.52.4
